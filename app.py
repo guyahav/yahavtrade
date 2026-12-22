@@ -333,7 +333,6 @@ def get_live_prices(ticker_list):
         pass
     return prices
 
-@st.cache_data(ttl=3600, show_spinner=False)
 import numpy as np
 
 @st.cache_data(ttl=3600, show_spinner=False)
