@@ -334,19 +334,15 @@ def get_live_prices(ticker_list):
     return prices
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def run_weight_backtest(sample_tickers):
+import numpy as np
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def run_weight_optimization(sample_tickers, n_trials=200):
     all_syms = list(set(sample_tickers + ["SPY"]))
     data = yf.download(all_syms, period="6mo", interval="1d", auto_adjust=True, progress=False, group_by="ticker")
 
     spy = data["SPY"].dropna()
     spy_ret = spy["Close"].pct_change() * 100
-
-    strategies = {
-        "מאוזן (ברירת מחדל)": {"rvol": 0.30, "rs": 0.30, "close": 0.25, "rsi": 0.15},
-        "דגש נפח חריג (RVOL)": {"rvol": 0.60, "rs": 0.20, "close": 0.10, "rsi": 0.10},
-        "דגש חוזק מול שוק (RS)": {"rvol": 0.15, "rs": 0.60, "close": 0.15, "rsi": 0.10},
-        "דגש שליטת קונים בנר": {"rvol": 0.20, "rs": 0.20, "close": 0.50, "rsi": 0.10},
-    }
 
     stock_frames = {}
     for t in sample_tickers:
@@ -362,9 +358,12 @@ def run_weight_backtest(sample_tickers):
             df["close_pos"] = ((df["Close"] - df["Low"]) / rng).fillna(0.5)
             df["rsi"] = calculate_rsi(df["Close"], 14)
             df["above_sma"] = df["Close"] > df["Close"].rolling(20).mean()
+            df["above_pdh"] = df["Close"] >= df["High"].shift(1)
 
+            # נרמול (0 עד 1) — תואם לסורק היומי
             df["n_rvol"] = (df["rvol"] / 2.5).clip(0, 1)
             df["n_rs"] = ((df["rs"] + 0.5) / 3.5).clip(0, 1)
+            df["n_bo"] = df["above_pdh"].astype(float)
             df["n_close"] = df["close_pos"].clip(0, 1)
             df["n_rsi"] = df["rsi"].apply(lambda x: 1.0 if 55 <= x <= 70 else (0.6 if 45 <= x <= 78 else 0.13))
             stock_frames[t] = df
@@ -372,9 +371,33 @@ def run_weight_backtest(sample_tickers):
             continue
 
     valid_dates = spy.index[25:-2]
-    summary_rows = []
+    rng_gen = np.random.default_rng(42)
 
-    for name, w in strategies.items():
+    # יצירת שילובי משקולות (כולל ברירת מחדל + n_trials שילובים אקראיים שמסתכמים ל-100%)
+    candidates = [
+        {"rvol": 25, "rs": 20, "bo": 20, "cp": 15, "rsi": 20},
+        {"rvol": 60, "rs": 15, "bo": 10, "cp": 10, "rsi": 5},
+    ]
+    for _ in range(n_trials):
+        raw = rng_gen.dirichlet(np.ones(5)) * 100
+        rounded = [int(round(x / 5) * 5) for x in raw]
+        if sum(rounded) == 0:
+            continue
+        candidates.append({
+            "rvol": rounded[0], "rs": rounded[1], "bo": rounded[2],
+            "cp": rounded[3], "rsi": rounded[4]
+        })
+
+    # בניית מטריצות מהירות להאצת החישוב
+    summary_rows = []
+    for w in candidates:
+        tot = sum(w.values())
+        wr = w["rvol"] / tot
+        wrs = w["rs"] / tot
+        wbo = w["bo"] / tot
+        wcp = w["cp"] / tot
+        wrsi = w["rsi"] / tot
+
         daily_next_rets = []
         for d in valid_dates:
             best_score = -1
@@ -385,7 +408,7 @@ def run_weight_backtest(sample_tickers):
                 row = df.loc[d]
                 if not row["above_sma"] or pd.isna(row["next_ret"]):
                     continue
-                score = (row["n_rvol"] * w["rvol"]) + (row["n_rs"] * w["rs"]) + (row["n_close"] * w["close"]) + (row["n_rsi"] * w["rsi"])
+                score = (row["n_rvol"] * wr) + (row["n_rs"] * wrs) + (row["n_bo"] * wbo) + (row["n_close"] * wcp) + (row["n_rsi"] * wrsi)
                 if score > best_score:
                     best_score = score
                     best_next_ret = float(row["next_ret"])
@@ -396,19 +419,19 @@ def run_weight_backtest(sample_tickers):
             s = pd.Series(daily_next_rets)
             cum_ret = ((1 + s / 100).prod() - 1) * 100
             win_rate = (s > 0).mean() * 100
-            avg_daily = s.mean()
             summary_rows.append({
-                "אסטרטגיית משקולות": name,
-                "ימי מסחר": len(s),
-                "אחוז הצלחה (Win Rate %)": round(win_rate, 1),
-                "תשואה יומית ממוצעת %": round(avg_daily, 3),
-                "תשואה מצטברת (6 חודשים) %": round(cum_ret, 2),
-                "משקל RVOL": int(w["rvol"] * 100),
-                "משקל RS": int(w["rs"] * 100),
-                "משקל נר": int(w["close"] * 100),
-                "משקל RSI": int(w["rsi"] * 100),
+                "תשואה מצטברת %": round(cum_ret, 2),
+                "Win Rate %": round(win_rate, 1),
+                "תשואה יומית ממוצעת %": round(s.mean(), 3),
+                "RVOL": int(round(wr * 100)),
+                "RS": int(round(wrs * 100)),
+                "פריצת PDH": int(round(wbo * 100)),
+                "מיקום בנר": int(round(wcp * 100)),
+                "RSI": int(round(wrsi * 100)),
             })
 
+    res_df = pd.DataFrame(summary_rows).drop_duplicates(subset=["RVOL", "RS", "פריצת PDH", "מיקום בנר", "RSI"])
+    return res_df.sort_values("תשואה מצטברת %", ascending=False).head(10).reset_index(drop=True)
     return pd.DataFrame(summary_rows).sort_values("תשואה מצטברת (6 חודשים) %", ascending=False).reset_index(drop=True)
 
 # --- סרגל צד ---
@@ -684,14 +707,34 @@ with tab_tracker:
                 st.rerun()
 
 with tab_backtest:
-    st.subheader("🧪 בדיקה היסטורית (Backtest) – איזה שילוב משקולות מנצח?")
-    st.caption("בודק על 6 החודשים האחרונים (30 המניות הנזילות במדד): בכל יום נבחרת המניה עם הציון הגבוה ביותר ונמדדת התשואה שלה ביום למחרת.")
-    if st.button("▶️ הרץ סימולציה על 6 החודשים האחרונים", type="primary"):
-        with st.spinner("מריץ Backtest על 6 חודשים אחורה..."):
-            bt_df = run_weight_backtest(FALLBACK_TICKERS[:30])
-        if bt_df.empty:
-            st.error("לא הצלחנו להריץ את ה-Backtest כרגע.")
-        else:
-            best_strat = bt_df.iloc[0]
-            st.success(f"🏆 **המנצחת:** `{best_strat['אסטרטגיית משקולות']}` | תשואה מצטברת: **{best_strat['תשואה מצטברת (6 חודשים) %']:+.2f}%** | Win Rate: **{best_strat['אחוז הצלחה (Win Rate %)']}%**")
-            st.dataframe(bt_df, use_container_width=True)
+    st.subheader("🧪 אופטימיזציית משקולות אוטומטית (על נתוני 6 חודשים)")
+    st.caption("בודק 200 שילובים שונים של משקולות על 30 המניות הנזילות במדד ומציג את 10 השילובים המנצחים (ללא VWAP/PMH כי הם נתונים תוך-יומיים).")
+
+    if st.button("▶️ מצא את המשקולות המנצחות", type="primary"):
+        with st.spinner("מריץ אופטימיזציה על 200 שילובי משקולות (כ-15 שניות)..."):
+            bt_df = run_weight_optimization(FALLBACK_TICKERS[:30], n_trials=200)
+            st.session_state["opt_df"] = bt_df
+
+    if "opt_df" in st.session_state and not st.session_state["opt_df"].empty:
+        bt_df = st.session_state["opt_df"]
+        best = bt_df.iloc[0]
+
+        st.success(
+            f"🏆 **השילוב המנצח:** תשואה מצטברת **{best['תשואה מצטברת %']:+.2f}%** | "
+            f"Win Rate: **{best['Win Rate %']}%** | "
+            f"משקולות: RVOL={best['RVOL']}, RS={best['RS']}, PDH={best['פריצת PDH']}, נר={best['מיקום בנר']}, RSI={best['RSI']}"
+        )
+
+        # כפתור שמעדכן אוטומטית את ה-URL ואת הסליידרים בסרגל הצד!
+        if st.button("⚡ החל את המשקולות המנצחות על הסורק ועל המועדפים", use_container_width=True):
+            st.query_params.update({
+                "w_rvol": str(int(best["RVOL"])),
+                "w_rs": str(int(best["RS"])),
+                "w_bo": str(int(best["פריצת PDH"])),
+                "w_cp": str(int(best["מיקום בנר"])),
+                "w_vwap": "0",
+                "w_rsi": str(int(best["RSI"])),
+            })
+            st.rerun()
+
+        st.dataframe(bt_df, use_container_width=True)
