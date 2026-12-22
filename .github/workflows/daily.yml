@@ -2,7 +2,10 @@ name: Daily Hot Stocks Email Report
 
 on:
   schedule:
+    # 15:30 UTC = 17:30 שעון ישראל (חורף) - דוח פתיחה
     - cron: '30 15 * * 1-5'
+    # 20:30 UTC = 22:30 שעון ישראל (חורף) - השוואת סוף יום
+    - cron: '30 20 * * 1-5'
   workflow_dispatch:
 
 jobs:
