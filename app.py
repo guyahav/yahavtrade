@@ -413,23 +413,56 @@ def run_weight_backtest(sample_tickers):
 
 # --- סרגל צד ---
 st.sidebar.header("⚙️ הגדרות סורק וסינון")
-only_above_vwap = st.sidebar.checkbox("רק מניות מעל VWAP (שליטת קונים)", value=True)
-only_above_pdh = st.sidebar.checkbox("רק פריצות מעל גבוה אתמול (PDH)", value=False)
-only_above_sma = st.sidebar.checkbox("רק מניות מעל ממוצע נע 20 (SMA20)", value=True)
-min_close_pos = st.sidebar.slider("קרבה מינימלית לגבוה היומי (%)", 0, 95, 55, 5)
-min_daily = st.sidebar.slider("תשואה יומית מינימלית (%)", -5.0, 10.0, 0.2, 0.2)
-min_rvol = st.sidebar.slider("נפח יחסי מינימלי (RVOL x)", 0.2, 5.0, 1.0, 0.1)
-rsi_range = st.sidebar.slider("טווח RSI (14)", 10, 95, (45, 78))
+
+def get_q(key, default, cast=int):
+    try:
+        val = st.query_params.get(key)
+        if val is None:
+            return default
+        if cast is bool:
+            return str(val).lower() in ("1", "true", "yes")
+        return cast(val)
+    except Exception:
+        return default
+
+only_above_vwap = st.sidebar.checkbox("רק מניות מעל VWAP (שליטת קונים)", value=get_q("f_vwap", True, bool))
+only_above_pdh = st.sidebar.checkbox("רק פריצות מעל גבוה אתמול (PDH)", value=get_q("f_pdh", False, bool))
+only_above_sma = st.sidebar.checkbox("רק מניות מעל ממוצע נע 20 (SMA20)", value=get_q("f_sma", True, bool))
+min_close_pos = st.sidebar.slider("קרבה מינימלית לגבוה היומי (%)", 0, 95, get_q("min_cp", 55, int), 5)
+min_daily = st.sidebar.slider("תשואה יומית מינימלית (%)", -5.0, 10.0, get_q("min_d", 0.2, float), 0.2)
+min_rvol = st.sidebar.slider("נפח יחסי מינימלי (RVOL x)", 0.2, 5.0, get_q("min_rv", 1.0, float), 0.1)
+rsi_low = get_q("rsi_lo", 45, int)
+rsi_high = get_q("rsi_hi", 78, int)
+rsi_range = st.sidebar.slider("טווח RSI (14)", 10, 95, (rsi_low, rsi_high))
 
 st.sidebar.markdown("---")
 with st.sidebar.expander("⚖️ משקולות נוסחת Hot Score", expanded=True):
-    w_rvol = st.slider("נפח יחסי (RVOL)", 0, 100, 25, 5)
-    w_rs = st.slider("חוזק יחסי מול SPY", 0, 100, 20, 5)
-    w_breakout = st.slider("פריצת PDH + PMH", 0, 100, 20, 5)
-    w_close = st.slider("מיקום בנר (Close Pos)", 0, 100, 15, 5)
-    w_vwap = st.slider("מיקום מעל VWAP", 0, 100, 10, 5)
-    w_rsi = st.slider("RSI בריא (55-70)", 0, 100, 10, 5)
+    w_rvol = st.slider("נפח יחסי (RVOL)", 0, 100, get_q("w_rvol", 25, int), 5)
+    w_rs = st.slider("חוזק יחסי מול SPY", 0, 100, get_q("w_rs", 20, int), 5)
+    w_breakout = st.slider("פריצת PDH + PMH", 0, 100, get_q("w_bo", 20, int), 5)
+    w_close = st.slider("מיקום בנר (Close Pos)", 0, 100, get_q("w_cp", 15, int), 5)
+    w_vwap = st.slider("מיקום מעל VWAP", 0, 100, get_q("w_vwap", 10, int), 5)
+    w_rsi = st.slider("RSI בריא (55-70)", 0, 100, get_q("w_rsi", 10, int), 5)
     total_w = w_rvol + w_rs + w_breakout + w_close + w_vwap + w_rsi
+
+if st.sidebar.button("💾 שמור את כל המדדים והמשקולות בכתובת", use_container_width=True):
+    st.query_params.update({
+        "f_vwap": str(only_above_vwap).lower(),
+        "f_pdh": str(only_above_pdh).lower(),
+        "f_sma": str(only_above_sma).lower(),
+        "min_cp": str(min_close_pos),
+        "min_d": str(min_daily),
+        "min_rv": str(min_rvol),
+        "rsi_lo": str(rsi_range[0]),
+        "rsi_hi": str(rsi_range[1]),
+        "w_rvol": str(w_rvol),
+        "w_rs": str(w_rs),
+        "w_bo": str(w_breakout),
+        "w_cp": str(w_close),
+        "w_vwap": str(w_vwap),
+        "w_rsi": str(w_rsi),
+    })
+    st.sidebar.success("נשמר בכתובת! שמור את הדף במועדפים (Ctrl+D).")
 
 st.sidebar.markdown("---")
 if st.sidebar.button("🔄 רענן נתונים מהשוק", use_container_width=True):
